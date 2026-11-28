@@ -1,0 +1,53 @@
+---
+name: rebase pull requests
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  auto-rebase:
+    name: rebase dependabot PRs
+    # GITHUB_TOKEN is not used: Dependabot refuses commands from github-actions[bot]
+    permissions: {}
+    environment: github-app
+    runs-on: ubuntu-24.04
+    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'release' }}
+    timeout-minutes: 5
+    steps:
+      - name: Generate GitHub token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: generate-token
+        with:
+          client-id: ${{ secrets.CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          # list open PRs and post "@dependabot rebase" comments on them
+          permission-pull-requests: write
+
+      - name: Request Dependabot rebases
+        shell: bash --noprofile --norc -eo pipefail {0}
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          pull_requests=$(gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" \
+            --jq '.[] | select(.user.login == "dependabot[bot]") | [.node_id, (.number | tostring)] | @tsv')
+
+          if [[ -z "${pull_requests}" ]]; then
+            echo "No open Dependabot pull requests found."
+            exit 0
+          fi
+
+          while IFS=$'\t' read -r pull_request_id pull_request_number; do
+            echo "Requesting rebase of PR #${pull_request_number}"
+            gh api graphql \
+              -f query="mutation(\$pullRequestId: ID!) { addComment(input: {subjectId: \$pullRequestId, body: \"@dependabot rebase\"}) { commentEdge { node { id } } } }" \
+              -F pullRequestId="${pull_request_id}" >/dev/null
+          done <<<"${pull_requests}"
