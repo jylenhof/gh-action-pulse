@@ -10,7 +10,7 @@ jactionlint = "2.7.0"
 "pipx:commit-check" = { version = "2.26.2", uvx = true }
 # "pipx:gh-action-pulse" = { version = "latest", uvx = true }
 prek = "0.6.1"
-rumdl = "0.3.11"
+rumdl = "0.4.1"
 shellcheck = "0.12.0"
 shfmt = "3.15.0"
 tombi = "1.11.4"
