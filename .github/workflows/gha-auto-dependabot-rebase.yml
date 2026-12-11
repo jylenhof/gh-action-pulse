@@ -1,10 +1,16 @@
 ---
 name: rebase pull requests
+# Rebase Dependabot PRs one at a time, on a schedule:
+# - if Dependabot is already rebasing a PR, do nothing;
+# - if an up-to-date Dependabot PR still has checks running (it is on its way
+#   to being auto-merged), do nothing: rebasing another PR now would only make
+#   it outdated again as soon as the first one is merged;
+# - otherwise ask Dependabot to rebase the oldest outdated PR, preferring PRs
+#   with auto-merge enabled (they will be merged once checks pass).
 on:
-  push:
-    branches: [main]
-  release:
-    types: [published]
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
 
 permissions: {}
 
@@ -14,40 +20,97 @@ concurrency:
 
 jobs:
   auto-rebase:
-    name: rebase dependabot PRs
-    # GITHUB_TOKEN is not used: Dependabot refuses commands from github-actions[bot]
-    permissions: {}
+    name: rebase oldest outdated dependabot PR
+    permissions:
+      contents: read # compare PR heads with their base branch
+      pull-requests: read # list open Dependabot PRs
+      checks: read # read check runs of the PRs
+      statuses: read # read commit statuses of the PRs
     environment: github-app
     runs-on: ubuntu-24.04
-    if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'release' }}
     timeout-minutes: 5
     steps:
+      - name: Select the pull request to rebase
+        id: select
+        shell: bash --noprofile --norc -eo pipefail {0}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          prs=$(gh pr list --repo "${REPOSITORY}" --author app/dependabot --state open --limit 100 \
+            --json number,createdAt,body,isDraft,baseRefName,headRefOid,autoMergeRequest,statusCheckRollup)
+
+          if [[ "$(jq length <<<"${prs}")" -eq 0 ]]; then
+            echo "No open Dependabot pull requests found."
+            exit 0
+          fi
+
+          # Dependabot writes this notice in the PR body while it works on a
+          # "@dependabot rebase" / "@dependabot recreate" command.
+          rebasing=$(jq -r '[.[] | select(.body | test("Dependabot is (rebasing|recreating) this PR")) | "#\(.number)"] | join(", ")' <<<"${prs}")
+          if [[ -n "${rebasing}" ]]; then
+            echo "Dependabot is already rebasing ${rebasing}, nothing to do."
+            exit 0
+          fi
+
+          automerge_candidate=""
+          fallback_candidate=""
+          # Oldest first. Columns: number, base branch, head sha,
+          # auto-merge enabled, checks still running.
+          while IFS=$'\t' read -r number base sha automerge pending; do
+            behind=$(gh api "repos/${REPOSITORY}/compare/${base}...${sha}" --jq '.behind_by')
+            if [[ "${behind}" -eq 0 ]]; then
+              if [[ "${pending}" == "true" ]]; then
+                echo "PR #${number} is up to date and its checks are still running, waiting for it."
+                exit 0
+              fi
+              echo "PR #${number} is up to date."
+              continue
+            fi
+            echo "PR #${number} is ${behind} commit(s) behind ${base} (auto-merge: ${automerge})."
+            if [[ "${automerge}" == "true" && -z "${automerge_candidate}" ]]; then
+              automerge_candidate="${number}"
+            elif [[ -z "${fallback_candidate}" ]]; then
+              fallback_candidate="${number}"
+            fi
+          done < <(jq -r '
+            sort_by(.createdAt)[]
+            | select(.isDraft | not)
+            | [
+                .number,
+                .baseRefName,
+                .headRefOid,
+                (.autoMergeRequest != null),
+                any(.statusCheckRollup[]?;
+                  (.status // "COMPLETED") != "COMPLETED" or .state == "PENDING" or .state == "EXPECTED")
+              ]
+            | @tsv' <<<"${prs}")
+
+          selected="${automerge_candidate:-${fallback_candidate}}"
+          if [[ -z "${selected}" ]]; then
+            echo "Every Dependabot pull request is up to date."
+            exit 0
+          fi
+          echo "Selected PR #${selected} for rebase."
+          echo "number=${selected}" >>"${GITHUB_OUTPUT}"
+
+      # Dependabot ignores commands posted by github-actions[bot], so the
+      # comment is posted with a GitHub App token instead of GITHUB_TOKEN.
       - name: Generate GitHub token
+        if: ${{ steps.select.outputs.number != '' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: generate-token
         with:
           client-id: ${{ secrets.CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          # list open PRs and post "@dependabot rebase" comments on them
+          # post the "@dependabot rebase" comment
           permission-pull-requests: write
 
-      - name: Request Dependabot rebases
+      - name: Request Dependabot rebase
+        if: ${{ steps.select.outputs.number != '' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           REPOSITORY: ${{ github.repository }}
-        run: |
-          pull_requests=$(gh api --paginate "repos/${REPOSITORY}/pulls?state=open&per_page=100" \
-            --jq '.[] | select(.user.login == "dependabot[bot]") | [.node_id, (.number | tostring)] | @tsv')
-
-          if [[ -z "${pull_requests}" ]]; then
-            echo "No open Dependabot pull requests found."
-            exit 0
-          fi
-
-          while IFS=$'\t' read -r pull_request_id pull_request_number; do
-            echo "Requesting rebase of PR #${pull_request_number}"
-            gh api graphql \
-              -f query="mutation(\$pullRequestId: ID!) { addComment(input: {subjectId: \$pullRequestId, body: \"@dependabot rebase\"}) { commentEdge { node { id } } } }" \
-              -F pullRequestId="${pull_request_id}" >/dev/null
-          done <<<"${pull_requests}"
+          PR_NUMBER: ${{ steps.select.outputs.number }}
+        run: gh pr comment "${PR_NUMBER}" --repo "${REPOSITORY}" --body "@dependabot rebase"
