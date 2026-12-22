@@ -15,11 +15,13 @@
 
 """Tests for the recursive Node.js version checker (recommended-reference based)."""
 
+import base64
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
-from github.GithubException import GithubException
+from githubkit_schemas.latest.models import ContentFile
 
 from gh_action_pulse.actions import GithubAction
 from gh_action_pulse.helpers.console import console
@@ -29,6 +31,7 @@ from gh_action_pulse.nodejs_version import (
     _Location,
     report_node_version_violations,
 )
+from tests.fake_github import github_exception
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,27 +39,25 @@ if TYPE_CHECKING:
     import pytest
 
 
+def _content_file(text: str) -> MagicMock:
+    """Build a githubkit-like file contents object carrying base64 encoded text."""
+    content_file = MagicMock(spec=ContentFile)
+    content_file.encoding = "base64"
+    content_file.content = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    return content_file
+
+
 def make_github(repo_files: dict[str, dict[str, str]]) -> MagicMock:
-    """Build a fake ``Github`` client backed by an in-memory {repo: {path: content}} map."""
+    """Build a fake ``GitHub`` client backed by an in-memory {repo: {path: content}} map."""
     g = MagicMock()
 
-    def _get_repo(name: str) -> MagicMock:
-        if name not in repo_files:
-            raise GithubException(404, None, None)
-        repo = MagicMock()
-        files = repo_files[name]
+    def _get_content(owner: str, repo: str, path: str, **_kwargs: object) -> SimpleNamespace:
+        files = repo_files.get(f"{owner}/{repo}", {})
+        if path not in files:
+            raise github_exception(404)
+        return SimpleNamespace(parsed_data=_content_file(files[path]))
 
-        def _get_contents(path: str, **_kwargs: object) -> MagicMock:
-            if path in files:
-                content_file = MagicMock()
-                content_file.decoded_content = files[path].encode("utf-8")
-                return content_file
-            raise GithubException(404, None, None)
-
-        repo.get_contents.side_effect = _get_contents
-        return repo
-
-    g.get_repo.side_effect = _get_repo
+    g.rest.repos.get_content.side_effect = _get_content
     return g
 
 
@@ -135,6 +136,29 @@ class TestResolveTarget:
 
 class TestCheckActions:
     """Behavioural tests exercising the recommended-reference resolution."""
+
+    def test_parallel_check_matches_sequential_check(self) -> None:
+        """Checking several actions concurrently reports the same, sorted violations, and visits shared deps once."""
+        repo_files = {
+            f"org/a{n}": {"action.yml": "runs:\n  using: composite\n  steps:\n    - uses: shared/old@v1\n"}
+            for n in range(6)
+        }
+        repo_files["shared/old"] = {"action.yml": "runs:\n  using: node20\n"}
+        repo_files["org/z"] = {"action.yml": "runs:\n  using: node16\n"}
+        actions = [make_action(name, recommended_reference="sha") for name in [*repo_files, "org/missing"]]
+
+        sequential = NodeVersionChecker(make_github(repo_files), 24).check_actions(actions, jobs=1)
+        g = make_github(repo_files)
+        parallel = NodeVersionChecker(g, 24).check_actions(actions, jobs=4)
+
+        assert sorted(v.chain for v in sequential) == [v.chain for v in parallel]
+        assert [v.action for v in parallel].count("shared/old@v1") == 1
+        shared_calls = [
+            c
+            for c in g.rest.repos.get_content.call_args_list
+            if c.args[:2] == ("shared", "old") and c.kwargs["ref"] == "v1"
+        ]
+        assert len(shared_calls) == 1
 
     def test_recommended_node_action_below_minimum_is_reported(self) -> None:
         """An action whose recommended reference still runs an old Node.js version is reported."""
@@ -243,7 +267,7 @@ class TestCheckActions:
         action = make_action("justname", reference="v1")
 
         assert not checker.check_actions([action])
-        g.get_repo.assert_not_called()
+        g.rest.repos.get_content.assert_not_called()
 
     def test_duplicate_references_are_deduplicated(self) -> None:
         """The same offending action inspected twice yields a single violation."""
@@ -265,7 +289,7 @@ class TestCheckActions:
         )
 
         assert not checker.check_actions([action])
-        g.get_repo.assert_not_called()
+        g.rest.repos.get_content.assert_not_called()
 
     def test_nodejs_ignore_hint_does_not_skip_other_actions(self) -> None:
         """A sibling action without an ignore hint is still inspected."""
@@ -335,7 +359,7 @@ class TestCheckActions:
         )
 
         assert not checker.check_actions([action])
-        g.get_repo.assert_not_called()
+        g.rest.repos.get_content.assert_not_called()
 
     def test_empty_action_list_returns_no_violations(self) -> None:
         """An empty unique-action set skips the Node.js walk entirely."""
@@ -419,9 +443,16 @@ class TestCheckActions:
     def test_directory_contents_are_skipped(self) -> None:
         """A GitHub contents listing (directory) is not treated as a manifest file."""
         g = MagicMock()
-        repo = MagicMock()
-        repo.get_contents.return_value = [MagicMock()]
-        g.get_repo.return_value = repo
+        g.rest.repos.get_content.return_value = SimpleNamespace(parsed_data=[MagicMock()])
+        checker = NodeVersionChecker(g, 24)
+        action = make_action("actions/old", recommended_reference="sha")
+
+        assert not checker.check_actions([action])
+
+    def test_non_file_contents_are_skipped(self) -> None:
+        """Symlinks and submodules are not treated as manifest files."""
+        g = MagicMock()
+        g.rest.repos.get_content.return_value = SimpleNamespace(parsed_data=MagicMock())
         checker = NodeVersionChecker(g, 24)
         action = make_action("actions/old", recommended_reference="sha")
 
@@ -430,39 +461,24 @@ class TestCheckActions:
     def test_undecodable_remote_manifest_is_skipped(self) -> None:
         """Remote files that cannot be decoded as UTF-8 are ignored."""
         g = MagicMock()
-        repo = MagicMock()
-        content_file = MagicMock()
-        content_file.decoded_content.decode.side_effect = UnicodeDecodeError("utf-8", b"\x80", 0, 1, "bad")
-        repo.get_contents.return_value = content_file
-        g.get_repo.return_value = repo
+        content_file = _content_file("")
+        content_file.content = base64.b64encode(b"\x80").decode("ascii")
+        g.rest.repos.get_content.return_value = SimpleNamespace(parsed_data=content_file)
         checker = NodeVersionChecker(g, 24)
         action = make_action("actions/old", recommended_reference="sha")
 
         assert not checker.check_actions([action])
 
-    def test_assertion_error_decoding_remote_manifest_is_skipped(self) -> None:
-        """Remote files that raise AssertionError while decoding are ignored."""
+    def test_invalid_base64_remote_manifest_is_skipped(self) -> None:
+        """Remote files whose payload is not valid base64 are ignored."""
         g = MagicMock()
-        repo = MagicMock()
-        content_file = MagicMock()
-        content_file.decoded_content.decode.side_effect = AssertionError("not a bytes payload")
-        repo.get_contents.return_value = content_file
-        g.get_repo.return_value = repo
+        content_file = _content_file("")
+        content_file.content = "not base64!"
+        g.rest.repos.get_content.return_value = SimpleNamespace(parsed_data=content_file)
         checker = NodeVersionChecker(g, 24)
         action = make_action("actions/old", recommended_reference="sha")
 
         assert not checker.check_actions([action])
-
-    def test_repository_handles_are_cached(self) -> None:
-        """Repeated lookups of the same repository reuse the cached handle."""
-        g = make_github({"actions/old": {"action.yml": "runs:\n  using: node24\n"}})
-        checker = NodeVersionChecker(g, 24)
-
-        first = checker._get_repo("actions/old")
-        second = checker._get_repo("actions/old")
-
-        assert first is second
-        assert g.get_repo.call_count == 1
 
     def test_local_composite_is_read_from_the_work_tree(self, tmp_path: Path) -> None:
         """Local `./` composite steps are resolved from the working tree."""

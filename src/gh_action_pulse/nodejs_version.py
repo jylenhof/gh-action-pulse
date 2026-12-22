@@ -25,24 +25,27 @@ also reported.
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 import yaml
-from github.GithubException import GithubException
+from githubkit.exception import RequestFailed
+from githubkit_schemas.latest.models import ContentFile
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TimeElapsedColumn
 from rich.table import Table
 
 from gh_action_pulse.helpers.console import console, format_status_with_ignored, phase_status
+from gh_action_pulse.helpers.parallel import iter_completed
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-    from github import Github
-    from github.Repository import Repository
+    from githubkit import GitHub
 
     from gh_action_pulse.actions import GithubAction
 
@@ -89,17 +92,17 @@ class NodeVersionChecker:  # pylint: disable=too-few-public-methods
     encapsulated in private helpers.
     """
 
-    def __init__(self, g: Github, minimum_version: int, repo_root: Path | None = None) -> None:
+    def __init__(self, g: GitHub, minimum_version: int, repo_root: Path | None = None) -> None:
         """Initialize the checker with a GitHub client and the minimum Node.js version."""
         self._g = g
         self._minimum = minimum_version
         self._root = repo_root if repo_root is not None else Path.cwd()
         self._violations: list[NodeVersionViolation] = []
         self._visited: set[tuple[str | None, str | None, str, int]] = set()
-        self._repos: dict[str, Repository] = {}
+        self._lock = threading.Lock()
 
-    def check_actions(self, actions: Iterable[GithubAction]) -> list[NodeVersionViolation]:
-        """Resolve each action at its recommended reference and return the violations found."""
+    def check_actions(self, actions: Iterable[GithubAction], *, jobs: int = 1) -> list[NodeVersionViolation]:
+        """Resolve each action at its recommended reference, ``jobs`` at a time, and return the violations found."""
         action_list = list(actions)
         logger.debug("Checking that recommended actions run on at least Node.js %d...", self._minimum)
         if not action_list:
@@ -115,32 +118,33 @@ class NodeVersionChecker:  # pylint: disable=too-few-public-methods
             transient=True,
         ) as progress:
             task_id = progress.add_task(f"Checking Node.js >= {self._minimum}", total=len(action_list))
-            for action in action_list:
+            for action, future in iter_completed(self._check_action, action_list, jobs):
+                future.result()
                 progress.update(
                     task_id,
+                    advance=1,
                     description=f"Checking Node.js >= {self._minimum}  {action.name}",
                 )
-                if action.ignores("nodejs-version"):
-                    logger.debug(
-                        "Skipping Node.js version check for action '%s' due to ignore hint.",
-                        action.name,
-                    )
-                    progress.advance(task_id)
-                    continue
-                minimum = action.effective_nodejs_version(self._minimum)
-                if minimum <= 0:
-                    progress.advance(task_id)
-                    continue
-                target = self._recommended_target(action)
-                if target is not None:
-                    location, action_dir, display = target
-                    self._walk(location, action_dir, display, (), minimum)
-                progress.advance(task_id)
+        # Actions finish in any order: keep the report stable.
+        self._violations.sort(key=lambda violation: violation.chain)
         logger.debug(
             "Finished Node.js version check. Found %d action(s) below the minimum.\n",
             len(self._violations),
         )
         return self._violations
+
+    def _check_action(self, action: GithubAction) -> None:
+        """Walk one action's manifest at its recommended reference."""
+        if action.ignores("nodejs-version"):
+            logger.debug("Skipping Node.js version check for action '%s' due to ignore hint.", action.name)
+            return
+        minimum = action.effective_nodejs_version(self._minimum)
+        if minimum <= 0:
+            return
+        target = self._recommended_target(action)
+        if target is not None:
+            location, action_dir, display = target
+            self._walk(location, action_dir, display, (), minimum)
 
     @staticmethod
     def _recommended_target(action: GithubAction) -> tuple[_Location, str, str] | None:
@@ -178,9 +182,10 @@ class NodeVersionChecker:  # pylint: disable=too-few-public-methods
     ) -> None:
         """Load a resolved action manifest and process its ``runs`` block, recursing on composites."""
         key = (location.repo_full_name, location.ref, action_dir, minimum)
-        if key in self._visited:
-            return
-        self._visited.add(key)
+        with self._lock:
+            if key in self._visited:
+                return
+            self._visited.add(key)
 
         new_chain = (*chain, display)
         manifest = self._load_manifest(location, action_dir)
@@ -199,9 +204,10 @@ class NodeVersionChecker:  # pylint: disable=too-few-public-methods
         if node_match := _NODE_USING_RE.fullmatch(using):
             version = int(node_match.group(1))
             if version < minimum:
-                self._violations.append(
-                    NodeVersionViolation(node_version=version, chain=chain, minimum_version=minimum)
-                )
+                with self._lock:
+                    self._violations.append(
+                        NodeVersionViolation(node_version=version, chain=chain, minimum_version=minimum)
+                    )
             return
 
         if using.casefold() != "composite":
@@ -284,23 +290,17 @@ class NodeVersionChecker:  # pylint: disable=too-few-public-methods
                 return None
 
         try:
-            repo = self._get_repo(repo_full_name)
-            contents = repo.get_contents(path, ref=ref)
-        except GithubException:
+            owner, _, repo = repo_full_name.partition("/")
+            contents = self._g.rest.repos.get_content(owner, repo, path, ref=ref).parsed_data
+        except RequestFailed:
             return None
-        if isinstance(contents, list):
-            # A directory was returned instead of a file.
+        if isinstance(contents, list) or not isinstance(contents, ContentFile) or contents.encoding != "base64":
+            # A directory, symlink or submodule was returned instead of a file.
             return None
         try:
-            return contents.decoded_content.decode("utf-8")
-        except UnicodeDecodeError, AssertionError:
+            return base64.b64decode(contents.content).decode("utf-8")
+        except UnicodeDecodeError, ValueError:
             return None
-
-    def _get_repo(self, repo_full_name: str) -> Repository:
-        """Return a cached repository handle, fetching it from the API when needed."""
-        if repo_full_name not in self._repos:
-            self._repos[repo_full_name] = self._g.get_repo(repo_full_name)
-        return self._repos[repo_full_name]
 
 
 def report_node_version_violations(

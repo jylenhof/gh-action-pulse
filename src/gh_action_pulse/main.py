@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
-from github import Auth, Github
+from githubkit import GitHub
 from rich.logging import RichHandler
 from rich.panel import Panel
 from rich.table import Table
@@ -39,17 +39,20 @@ from gh_action_pulse.helpers.constants import (
     ALLOWED_IGNORE_CHECKS,
     ALLOWED_OVERRIDE_KEYS,
     ARCHIVED_ACTION_ERROR_EXIT_CODE,
+    DEFAULT_JOBS,
     DEFAULT_MAX_AGE,
     DEFAULT_MIN_AGE,
     DEFAULT_MINIMUM_NODEJS_VERSION,
     GITHUB_TOKEN_ERROR_EXIT_CODE,
     INVALID_REFERENCE_ERROR_EXIT_CODE,
+    MAX_JOBS,
     MAX_MIN_AGE,
     NODEJS_VERSION_ERROR_EXIT_CODE,
     SEARCH_CONFIGS,
     STALE_TAG_ERROR_EXIT_CODE,
 )
 from gh_action_pulse.helpers.github import get_github_token
+from gh_action_pulse.helpers.request_stats import RequestStats
 from gh_action_pulse.helpers.uses_line import USES_LINE_PATTERN, parse_trailing_comments
 from gh_action_pulse.nodejs_version import (
     NodeVersionChecker,
@@ -182,12 +185,27 @@ def configure_logging(log_level: LogLevel) -> None:
         ],
         force=True,
     )
+    # httpx logs every request at INFO: only show that traffic when debugging.
+    logging.getLogger("httpx").setLevel(logging.DEBUG if log_level == LogLevel.DEBUG else logging.WARNING)
+
+
+def create_github_client(ctx: typer.Context, token: str) -> tuple[GitHub, RequestStats]:
+    """Build the GitHub client for the whole run, counting its requests and reporting them in a DEBUG run."""
+    request_stats = RequestStats()
+    if logger.isEnabledFor(logging.DEBUG):
+        ctx.call_on_close(request_stats.print_report)
+    g = GitHub(token, event_hooks=request_stats.event_hooks())
+    # Keep one HTTP client (connection pool and HTTP cache) open for the whole run instead of one per request.
+    ctx.with_resource(g)
+    return g, request_stats
 
 
 def check_node_versions(
-    g: Github,
+    g: GitHub,
     uniq_github_actions: UniqGithubActions,
     minimum_nodejs_version: int,
+    *,
+    jobs: int = 1,
 ) -> list[NodeVersionViolation]:
     """Run the recursive Node.js version check on recommended references and report violations."""
     actions = uniq_github_actions.get_actions()
@@ -199,7 +217,7 @@ def check_node_versions(
     checker = NodeVersionChecker(g, minimum_nodejs_version)
     started = time.perf_counter()
     ignored_count = sum(1 for action in actions if action.ignores("nodejs-version"))
-    violations = checker.check_actions(actions)
+    violations = checker.check_actions(actions, jobs=jobs)
     report_node_version_violations(
         violations,
         minimum_nodejs_version,
@@ -550,7 +568,8 @@ def _print_summary(  # noqa: PLR0913
 
 
 @app.command(help="Scan for 'uses:' statements in GitHub Actions workflow and action definition files.")
-def main(
+def main(  # noqa: PLR0913
+    ctx: typer.Context,
     *,  # to avoid ruff alert
     _version: Annotated[
         bool,
@@ -612,6 +631,18 @@ def main(
             envvar="GH_ACTION_PULSE_MINIMUM_NODEJS_VERSION",
         ),
     ] = DEFAULT_MINIMUM_NODEJS_VERSION,
+    jobs: Annotated[
+        int,
+        typer.Option(
+            "--jobs",
+            "-j",
+            help="Number of actions looked up concurrently against the GitHub API",
+            show_default=True,
+            min=1,
+            max=MAX_JOBS,
+            envvar="GH_ACTION_PULSE_JOBS",
+        ),
+    ] = DEFAULT_JOBS,
 ) -> None:
     """Main function to scan for 'uses:' statements and analyze them."""
     configure_logging(log_level)
@@ -623,7 +654,7 @@ def main(
         logger.exception("Failed to get GitHub token")
         raise typer.Exit(code=GITHUB_TOKEN_ERROR_EXIT_CODE) from e
 
-    g = Github(auth=Auth.Token(token), per_page=100)
+    g, request_stats = create_github_client(ctx, token)
 
     scan_started = time.perf_counter()
     full_list_of_existing_actions = FullListOfExistingActions(
@@ -644,7 +675,8 @@ def main(
     )
 
     try:
-        uniq_github_actions.get_fully_qualified(g, min_age_in_days)
+        with request_stats.phase("metadata"):
+            uniq_github_actions.get_fully_qualified(g, min_age_in_days, jobs=jobs)
     except GithubActionArchivedError as exc:
         error(str(exc))
         _print_summary(
@@ -687,7 +719,8 @@ def main(
         elapsed=time.perf_counter() - stale_started,
     )
 
-    node_version_violations = check_node_versions(g, uniq_github_actions, minimum_nodejs_version)
+    with request_stats.phase("nodejs"):
+        node_version_violations = check_node_versions(g, uniq_github_actions, minimum_nodejs_version, jobs=jobs)
 
     ignored_checks = collect_ignored_checks(
         list(uniq_github_actions.get_actions()),

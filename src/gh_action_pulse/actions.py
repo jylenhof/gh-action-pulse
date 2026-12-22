@@ -21,10 +21,10 @@ import datetime as dt
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import semver
-from github.GithubException import GithubException, UnknownObjectException
+from githubkit.exception import RequestFailed
 
 from gh_action_pulse.helpers.uses_line import (
     ParsedIgnoreHint,
@@ -34,6 +34,8 @@ from gh_action_pulse.helpers.uses_line import (
 )
 
 logger = logging.getLogger(__name__)
+
+HTTP_NOT_FOUND = 404
 
 VersionScheme = Literal["semver", "loose"]
 
@@ -63,9 +65,8 @@ def parse_version_tag(name: str, scheme: VersionScheme) -> semver.Version | None
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from github import Github
-    from github.Repository import Repository
-    from github.Tag import Tag
+    from githubkit import GitHub
+    from githubkit_schemas.latest.models import BranchWithProtection, Commit, FullRepository, Tag
 
 
 @dataclass
@@ -91,6 +92,14 @@ class Recommendation:
     description: str | None = None
     comments: list[str] = field(default_factory=list)
     repo_canonical_name: str | None = None
+
+
+def _commit_date(commit: Commit) -> dt.datetime:
+    """Return the committer date of a commit, falling back to the author date, then to the epoch."""
+    for person in (commit.commit.committer, commit.commit.author):
+        if person is not None and isinstance(person.date, dt.datetime):
+            return person.date
+    return dt.datetime.fromtimestamp(0, dt.UTC)
 
 
 class GithubActionNotFoundError(Exception):
@@ -126,7 +135,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     name: str
     actual: ActualState
     recommended: Recommendation
-    repo: Repository
+    repo: FullRepository
     min_age: int
     min_age_tag_date: dt.datetime | None = None
     has_version_tags: bool = False
@@ -151,8 +160,32 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
         )
         self.recommended = Recommendation()
         self.warnings: list[str] = []
+        self._g: GitHub | None = None
+        self._owner, _, self._repo_name = "/".join(name.split("/")[:2]).partition("/")
         self._all_tags: list[Tag] | None = None
+        self._tag_dates: dict[str, dt.datetime] = {}
         self._related_branch_searched = False
+
+    @property
+    def _client(self) -> GitHub:
+        if self._g is None:
+            msg = "GitHub client is not set: call get_fully_qualified first."
+            raise RuntimeError(msg)
+        return self._g
+
+    @property
+    def _repos(self) -> Any:  # noqa: ANN401
+        return self._client.rest.repos
+
+    @property
+    def _git(self) -> Any:  # noqa: ANN401
+        return self._client.rest.git
+
+    def _get_commit(self, ref: str) -> Commit:
+        return self._repos.get_commit(self._owner, self._repo_name, ref).parsed_data
+
+    def _get_branch(self, branch: str) -> BranchWithProtection:
+        return self._repos.get_branch(self._owner, self._repo_name, branch).parsed_data
 
     def ignores(self, check: str) -> bool:
         """Return True when this uses-line asked to skip the named check."""
@@ -191,7 +224,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
             ) == (other.name, other.actual)
         return False
 
-    def get_fully_qualified(self, g: Github, min_age: int) -> GithubAction:
+    def get_fully_qualified(self, g: GitHub, min_age: int) -> GithubAction:
         """Fetch metadata from GitHub API to determine the type and dates of references."""
         logger.debug(
             "Looking for actual and recommended metadata for action: '%s' with reference: '%s' and description: '%s'",
@@ -202,9 +235,12 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
         # For actions like owner/repo/path@ref, the repo is owner/repo
         repo_name = "/".join(self.name.split("/")[:2])
         logger.debug("Get Repo access to %s (full action name: %s)", repo_name, self.name)
+        self._g = g
         try:
-            self.repo = g.get_repo(repo_name)
-        except UnknownObjectException as exc:
+            self.repo = g.rest.repos.get(self._owner, self._repo_name).parsed_data
+        except RequestFailed as exc:
+            if exc.response.status_code != HTTP_NOT_FOUND:
+                raise
             logger.debug("Repository '%s' for action '%s' was not found upstream.", repo_name, self.name)
             raise GithubActionReferenceNotFoundError(self.name, self.actual.reference) from exc
         self._set_repo_canonical_name(repo_name)
@@ -282,29 +318,29 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     def _set_actual_reference_type_and_date(self) -> None:
         """Determines the type and date of the actual reference."""
         try:
-            ref = self.repo.get_git_ref(f"heads/{self.actual.reference}")
+            ref = self._git.get_ref(self._owner, self._repo_name, f"heads/{self.actual.reference}").parsed_data
             self.actual.reference_type = "branch"
-            self.actual.date = self.repo.get_commit(sha=ref.object.sha).commit.committer.date
-        except GithubException:
+            self.actual.date = _commit_date(self._get_commit(ref.object_.sha))
+        except RequestFailed:
             pass
         else:
             return
 
         try:
-            self.repo.get_git_ref(f"tags/{self.actual.reference}")
-            commit = self.repo.get_commit(sha=self.actual.reference)
+            self._git.get_ref(self._owner, self._repo_name, f"tags/{self.actual.reference}")
+            commit = self._get_commit(self.actual.reference)
             self.actual.reference_type = "tag"
-            self.actual.date = commit.commit.committer.date
-        except GithubException:
+            self.actual.date = _commit_date(commit)
+        except RequestFailed:
             pass
         else:
             return
 
         try:
-            commit = self.repo.get_commit(sha=self.actual.reference)
-            self.actual.date = commit.commit.committer.date
+            commit = self._get_commit(self.actual.reference)
+            self.actual.date = _commit_date(commit)
             self.actual.reference_type = "sha"
-        except GithubException:
+        except RequestFailed:
             pass
         else:
             return
@@ -319,17 +355,17 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
             return
 
         try:
-            self.repo.get_git_ref(f"tags/{self.actual.description}")
+            self._git.get_ref(self._owner, self._repo_name, f"tags/{self.actual.description}")
             self.actual.description_type = "tag"
-        except GithubException:
+        except RequestFailed:
             pass
         else:
             return
 
         try:
-            self.repo.get_git_ref(f"heads/{self.actual.description}")
+            self._git.get_ref(self._owner, self._repo_name, f"heads/{self.actual.description}")
             self.actual.description_type = "branch"
-        except GithubException:
+        except RequestFailed:
             pass
         else:
             return
@@ -372,7 +408,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     def _get_all_tags(self) -> list[Tag]:
         """Return every tag of the repository, fetched once per action."""
         if self._all_tags is None:
-            self._all_tags = list(self.repo.get_tags())
+            self._all_tags = list(self._client.paginate(self._repos.list_tags, owner=self._owner, repo=self._repo_name))
         return self._all_tags
 
     def _get_version_tags(self) -> list[Tag]:
@@ -431,8 +467,10 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     def _sha_is_contained_in(self, head: str) -> bool:
         """Return True when the pinned SHA is an ancestor of (or identical to) `head`."""
         try:
-            comparison = self.repo.compare(self.actual.reference, head)
-        except GithubException:
+            comparison = self._repos.compare_commits(
+                self._owner, self._repo_name, f"{self.actual.reference}...{head}"
+            ).parsed_data
+        except RequestFailed:
             return False
         # compare(base=pinned SHA, head): head contains the SHA when it is "ahead" of it or "identical".
         return comparison.status in ("ahead", "identical")
@@ -456,8 +494,8 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
             return []
 
         try:
-            resolved_sha = self.repo.get_commit(sha=self.actual.reference).commit.sha
-        except GithubException:
+            resolved_sha = self._get_commit(self.actual.reference).sha
+        except RequestFailed:
             return []
 
         return [tag for tag in self._get_all_tags() if tag.commit.sha == resolved_sha]
@@ -485,12 +523,12 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     def _set_recommended_to_tag_name(self, tag_name: str) -> bool:
         """Recommend the commit SHA a tag points to; return False when the tag cannot be resolved."""
         try:
-            commit = self.repo.get_commit(sha=tag_name)
-        except GithubException:
+            commit = self._get_commit(tag_name)
+        except RequestFailed:
             logger.debug("Failed to resolve tag '%s' for action '%s'.", tag_name, self.name)
             return False
         self.recommended.reference = commit.sha
-        self.recommended.date = commit.commit.committer.date
+        self.recommended.date = _commit_date(commit)
         self.recommended.description = tag_name
         return True
 
@@ -538,11 +576,11 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
     def _set_recommended_to_branch(self, branch_name: str) -> None:
         """Sets the recommendation to the latest commit of a specific branch."""
         try:
-            branch = self.repo.get_branch(branch_name)
+            branch = self._get_branch(branch_name)
             self.recommended.reference = branch.commit.sha
-            self.recommended.date = branch.commit.commit.committer.date
+            self.recommended.date = _commit_date(branch.commit)
             self.recommended.description = branch_name
-        except GithubException:
+        except RequestFailed:
             logger.exception("Failed to fetch branch '%s', that should not happen.", branch_name)
 
     def _set_recommended_to_latest_related_branch(self) -> None:
@@ -551,8 +589,8 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
         default_branch = getattr(self.repo, "default_branch", None)
         if isinstance(default_branch, str) and default_branch:
             try:
-                default_tip = self.repo.get_branch(default_branch).commit.sha
-            except GithubException:
+                default_tip = self._get_branch(default_branch).commit.sha
+            except RequestFailed:
                 default_tip = None
             if default_tip is not None and self._sha_is_contained_in(default_tip):
                 self._set_recommended_to_branch(default_branch)
@@ -560,10 +598,10 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
         try:
             latest_branch = None
             latest_date = None
-            for branch in self.repo.get_branches():
+            for branch in self._client.paginate(self._repos.list_branches, owner=self._owner, repo=self._repo_name):
                 if branch.name == default_branch or not self._sha_is_contained_in(branch.commit.sha):
                     continue
-                branch_date = branch.commit.commit.committer.date
+                branch_date = _commit_date(self._get_commit(branch.commit.sha))
                 if latest_date is None or branch_date > latest_date:
                     latest_date = branch_date
                     latest_branch = branch
@@ -575,7 +613,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
                     self.actual.reference,
                     self.name,
                 )
-        except GithubException:
+        except RequestFailed:
             logger.exception(
                 "Failed to find branches related to commit '%s' for action '%s'.",
                 self.actual.reference,
@@ -611,9 +649,14 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
             raise ValueError(msg)
         return version
 
-    @staticmethod
-    def _tag_meets_min_age(tag: Tag, cutoff: dt.datetime) -> bool:
-        return tag.commit.commit.committer.date <= cutoff
+    def _tag_date(self, tag: Tag) -> dt.datetime:
+        """Return the commit date of a tag (the tag listing only carries the SHA, so fetch the commit once)."""
+        if tag.commit.sha not in self._tag_dates:
+            self._tag_dates[tag.commit.sha] = _commit_date(self._get_commit(tag.commit.sha))
+        return self._tag_dates[tag.commit.sha]
+
+    def _tag_meets_min_age(self, tag: Tag, cutoff: dt.datetime) -> bool:
+        return self._tag_date(tag) <= cutoff
 
     def _find_tag_for_version(self, valid_semver_tags: Sequence[Tag], version: semver.Version) -> Tag | None:
         for tag in valid_semver_tags:
@@ -630,7 +673,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
         return self.min_age
 
     def _apply_tag_recommendation(self, tag: Tag, cutoff: dt.datetime) -> None:
-        tag_date = tag.commit.commit.committer.date
+        tag_date = self._tag_date(tag)
         self.recommended.reference = tag.commit.sha
         self.recommended.date = tag_date
         self.recommended.description = f"{tag.name}"
@@ -645,7 +688,7 @@ class GithubAction:  # pylint: disable=too-many-instance-attributes
 
         min_age_eligible_tag = None
         for tag in valid_semver_tags:
-            tag_date = tag.commit.commit.committer.date
+            tag_date = self._tag_date(tag)
             if tag_date <= cutoff:
                 min_age_eligible_tag = tag
                 break
