@@ -14,6 +14,10 @@ on:
         description: Comma separated tools to exclude from the upgrade.
         required: false
         default: ''
+      pull-request-strategy:
+        description: Use single for one PR with all tools, or per-tool for one PR per tool.
+        required: false
+        default: single
       mise_version:
         description: Override mise-action version option.
         required: false
@@ -38,7 +42,7 @@ jobs:
     environment: github-app
     timeout-minutes: 10
     steps:
-      - name: "Cleaning up"
+      - name: Cleaning up
         uses: gacts/run-and-post-run@0c4e346fbf5a0441c28435d804613aa2b3e8ba3d # v2.0.0
         with:
           run: |
@@ -77,6 +81,6 @@ jobs:
         uses: jylenhof/mise-update-tool@2c847ded31353d8e4e70a1b334078d2aa2bc16b9 # v1.0.4
         with:
           token: ${{ steps.generate-token.outputs.token }}
-          tools: ${{ inputs.tools }}
-          keep: ${{ inputs.keep }}
-          pull-request-strategy: per-tool
+          tools: ${{ inputs.tools || '' }}
+          keep: ${{ inputs.keep || 'node' }}
+          pull-request-strategy: ${{ inputs.pull-request-strategy || 'per-tool' }}
