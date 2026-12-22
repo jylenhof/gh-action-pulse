@@ -15,6 +15,7 @@
 
 """Tests for CLI validation helpers in main."""
 
+# pylint: disable=too-many-lines
 import datetime as dt
 import logging
 from contextlib import contextmanager
@@ -38,6 +39,7 @@ from gh_action_pulse.helpers.constants import (
 )
 from gh_action_pulse.main import (
     IgnoredCheck,
+    LogLevel,
     OverriddenSetting,
     Replacement,
     UpdateResult,
@@ -48,6 +50,7 @@ from gh_action_pulse.main import (
     check_node_versions,
     collect_ignored_checks,
     collect_overridden_settings,
+    configure_logging,
     find_uses_locations,
     report_degraded_recommendations,
     report_ignored_checks,
@@ -202,7 +205,7 @@ class TestCheckNodeVersions:
 
         assert result == [violation]
         mock_checker_cls.assert_called_once()
-        mock_checker.check_actions.assert_called_once_with(actions)
+        mock_checker.check_actions.assert_called_once_with(actions, jobs=1)
         mock_report.assert_called_once()
         assert mock_report.call_args.args == ([violation], 24)
         assert mock_report.call_args.kwargs["ignored_count"] == 0
@@ -865,7 +868,7 @@ class TestMainCommand:
     ) -> Generator[tuple[MagicMock, MagicMock]]:
         with (
             patch("gh_action_pulse.main.get_github_token", return_value="token"),
-            patch("gh_action_pulse.main.Github"),
+            patch("gh_action_pulse.main.GitHub"),
             patch("gh_action_pulse.main.UniqGithubActions") as mock_uniq_cls,
             patch("gh_action_pulse.main.FullListOfExistingActions") as mock_scan_cls,
             patch(
@@ -894,6 +897,41 @@ class TestMainCommand:
 
         assert result.exit_code == 0
         mock_apply.assert_called_once()
+
+    def test_jobs_option_is_passed_to_both_api_phases(self) -> None:
+        """--jobs sets the concurrency of the metadata lookup and of the Node.js check."""
+        with (
+            self._patched_main() as (mock_uniq, _apply),
+            patch("gh_action_pulse.main.check_node_versions", return_value=[]) as mock_check,
+        ):
+            result = runner.invoke(app, ["--dry-run", "--max-age", "0", "--jobs", "3"])
+
+        assert result.exit_code == 0
+        assert mock_uniq.get_fully_qualified.call_args.kwargs == {"jobs": 3}
+        assert mock_check.call_args.kwargs == {"jobs": 3}
+
+    @pytest.mark.parametrize("jobs", ["0", "33"])
+    def test_jobs_option_is_bounded(self, jobs: str) -> None:
+        """--jobs must stay between 1 and the maximum."""
+        with self._patched_main():
+            result = runner.invoke(app, ["--dry-run", "--jobs", jobs])
+
+        assert result.exit_code == 2
+
+    @pytest.mark.parametrize(
+        ("level", "httpx_level"), [(LogLevel.DEBUG, logging.DEBUG), (LogLevel.INFO, logging.WARNING)]
+    )
+    def test_httpx_request_logs_only_in_debug(self, level: LogLevel, httpx_level: int) -> None:
+        """Per-request httpx logs are hidden unless the run is debugging."""
+        root, httpx_logger = logging.getLogger(), logging.getLogger("httpx")
+        saved_handlers, saved_root_level, saved_httpx_level = root.handlers[:], root.level, httpx_logger.level
+        try:
+            configure_logging(level)
+            assert httpx_logger.level == httpx_level
+        finally:
+            root.handlers[:] = saved_handlers
+            root.setLevel(saved_root_level)
+            httpx_logger.setLevel(saved_httpx_level)
 
     def test_help_lists_option_environment_variables(self) -> None:
         """Typer help text documents the env vars wired to each configurable option."""

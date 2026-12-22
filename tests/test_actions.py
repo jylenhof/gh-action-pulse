@@ -22,15 +22,17 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 from unittest.mock import MagicMock, patch
 
 import pytest
-from github.GithubException import GithubException, UnknownObjectException
+from githubkit.exception import RequestFailed
 from testfixtures import LogCapture, log_capture
 
 from gh_action_pulse.actions import (
     GithubAction,
     GithubActionArchivedError,
     GithubActionReferenceNotFoundError,
+    _commit_date,
     parse_version_tag,
 )
+from tests.fake_github import attach_repo, github_exception, make_client
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -46,6 +48,54 @@ def create_mock_tag() -> Callable[..., MagicMock]:
         return tag
 
     return _make_mock_tag
+
+
+_REAL_TAG_DATE = GithubAction._tag_date
+
+
+@pytest.fixture(autouse=True)
+def _tag_dates_from_mock_tags() -> Iterator[None]:
+    """Resolve tag dates from the mocked tag objects instead of fetching their commits."""
+    with patch.object(GithubAction, "_tag_date", lambda _self, tag: tag.commit.commit.committer.date):
+        yield
+
+
+class TestGithubkitIntegration:
+    """Behaviour specific to the githubkit client (error mapping, tag dates, commit dates)."""
+
+    def test_non_404_error_on_repository_lookup_is_propagated(self) -> None:
+        """Only a 404 means the repository is missing; other API failures must surface."""
+        mock_g = MagicMock()
+        mock_g.rest.repos.get.side_effect = github_exception(500)
+
+        with pytest.raises(RequestFailed):
+            GithubAction("actions/checkout", "v4").get_fully_qualified(mock_g, 0)
+
+    def test_tag_date_is_fetched_once_per_commit(self) -> None:
+        """The tag listing only carries SHAs, so the commit is fetched once and then cached."""
+        action = GithubAction("actions/checkout", "v4")
+        commit = MagicMock()
+        commit.commit.committer.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
+        action._g = MagicMock()
+        action._g.rest.repos.get_commit.return_value.parsed_data = commit
+        tag = MagicMock()
+        tag.commit.sha = "abc"
+
+        with patch.object(GithubAction, "_tag_date", _REAL_TAG_DATE):
+            assert action._tag_date(tag) == dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
+            assert action._tag_date(tag) == dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
+
+        action._g.rest.repos.get_commit.assert_called_once()
+
+    def test_commit_date_falls_back_to_author_then_epoch(self) -> None:
+        """A commit without committer date uses the author date, then the epoch."""
+        commit = MagicMock()
+        commit.commit.committer = None
+        commit.commit.author.date = dt.datetime(2024, 5, 6, tzinfo=dt.UTC)
+        assert _commit_date(commit) == dt.datetime(2024, 5, 6, tzinfo=dt.UTC)
+
+        commit.commit.author = None
+        assert _commit_date(commit) == dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 
 
 class TestGithubAction:
@@ -142,11 +192,10 @@ class TestGithubAction:
         """Test that get_fully_qualified correctly orchestrates the internal logic to populate all fields."""
         # GIVEN
         action = GithubAction("actions/checkout", "v4")
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = False
         mock_repo.full_name = "actions/checkout"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         # WHEN
         result = action.get_fully_qualified(mock_g, 0)
@@ -173,11 +222,10 @@ class TestGithubAction:
             "v4",
             comments=["v4", "gh-action-pulse: ignore[min-age]"],
         )
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = False
         mock_repo.full_name = "actions/checkout"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         with caplog.at_level("DEBUG"):
             action.get_fully_qualified(mock_g, 30)
@@ -204,11 +252,10 @@ class TestGithubAction:
             "v4",
             comments=["v4", "gh-action-pulse: override[min-age=3]"],
         )
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = False
         mock_repo.full_name = "actions/checkout"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         with caplog.at_level("DEBUG"):
             action.get_fully_qualified(mock_g, 30)
@@ -223,11 +270,10 @@ class TestGithubAction:
     def test_get_fully_qualified_raises_for_archived_repo(self) -> None:
         """Verify that get_fully_qualified exits when the action repository is archived."""
         action = GithubAction("actions/checkout", "v4")
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = True
         mock_repo.full_name = "actions/checkout"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         with pytest.raises(GithubActionArchivedError, match=r"actions/checkout.*archived"):
             action.get_fully_qualified(mock_g, 0)
@@ -236,7 +282,7 @@ class TestGithubAction:
         """A repository that does not exist upstream is reported instead of crashing."""
         action = GithubAction("does-not/exist", "v1")
         mock_g = MagicMock()
-        mock_g.get_repo.side_effect = UnknownObjectException(404, "Not Found", None)
+        mock_g.rest.repos.get.side_effect = github_exception(404)
 
         with pytest.raises(GithubActionReferenceNotFoundError, match=r"does-not/exist"):
             action.get_fully_qualified(mock_g, 0)
@@ -244,11 +290,10 @@ class TestGithubAction:
     def test_get_fully_qualified_sets_repo_canonical_name_on_repo_redirect(self) -> None:
         """Verify that get_fully_qualified records the canonical name when GitHub redirects the repo."""
         action = GithubAction("GoogleCloudPlatform/release-please-action", "v4")
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = False
         mock_repo.full_name = "googleapis/release-please-action"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         with (
             patch("gh_action_pulse.actions.GithubAction._set_actual_reference_type_and_date"),
@@ -262,11 +307,10 @@ class TestGithubAction:
     def test_get_fully_qualified_preserves_subpath_on_repo_redirect(self) -> None:
         """Verify that subpaths are preserved when only the owner/repo part redirects."""
         action = GithubAction("old-org/some-repo/actions/my-action", "v1")
-        mock_g = MagicMock()
         mock_repo = MagicMock()
         mock_repo.archived = False
         mock_repo.full_name = "new-org/some-repo"
-        mock_g.get_repo.return_value = mock_repo
+        mock_g = make_client(mock_repo)
 
         with (
             patch("gh_action_pulse.actions.GithubAction._set_actual_reference_type_and_date"),
@@ -342,7 +386,7 @@ class TestGithubAction:
         """Verify that _set_actual_reference_type_and_date correctly identifies the reference type and date."""
         action = GithubAction("actions/checkout", "v4")
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v4 = MagicMock()
         mock_tag_v4.commit.sha = "sha-for-v4"
         mock_tag_v4.commit.commit.committer.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
@@ -350,10 +394,10 @@ class TestGithubAction:
 
         def get_git_ref_side_effect(ref: str) -> MagicMock:
             if ref == "heads/v4":
-                raise GithubException(404, "Not Found", None)
+                raise github_exception(404, "Not Found", None)
             if ref == "tags/v4":
                 return MagicMock()
-            raise GithubException(404, "Not Found", None)
+            raise github_exception(404, "Not Found", None)
 
         mock_repo.get_git_ref.side_effect = get_git_ref_side_effect
 
@@ -376,8 +420,8 @@ class TestGithubAction:
         mock_sha_v4.commit.sha = target_sha
         mock_sha_v4.commit.commit.committer.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
         mock_repo.get_commit.return_value = mock_sha_v4.commit
-        action.repo = mock_repo
-        mock_repo.get_git_ref.side_effect = GithubException(404, "Not Found", None)
+        attach_repo(action, mock_repo)
+        mock_repo.get_git_ref.side_effect = github_exception(404, "Not Found", None)
 
         action._set_actual_reference_type_and_date()
 
@@ -398,7 +442,7 @@ class TestGithubAction:
         mock_branch_commit.commit.committer.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
         mock_repo.get_git_ref.return_value = mock_branch_ref
         mock_repo.get_commit.return_value = mock_branch_commit
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_actual_reference_type_and_date()
 
@@ -419,11 +463,11 @@ class TestGithubAction:
         def get_git_ref_side_effect(ref: str) -> MagicMock:
             if ref == "heads/main":
                 return mock_branch_ref
-            raise GithubException(404, "Not Found", None)
+            raise github_exception(404, "Not Found", None)
 
         mock_repo.get_git_ref.side_effect = get_git_ref_side_effect
         mock_repo.get_commit.return_value = mock_branch_commit
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_actual_reference_type_and_date()
 
@@ -435,9 +479,9 @@ class TestGithubAction:
         """Verify that _set_actual_reference_type_and_date correctly handles invalid references."""
         action = GithubAction("actions/checkout", "invalid-ref")
         mock_repo = MagicMock()
-        mock_repo.get_commit.side_effect = GithubException(404, "Not Found", None)
-        mock_repo.get_git_ref.side_effect = GithubException(404, "Not Found", None)
-        action.repo = mock_repo
+        mock_repo.get_commit.side_effect = github_exception(404, "Not Found", None)
+        mock_repo.get_git_ref.side_effect = github_exception(404, "Not Found", None)
+        attach_repo(action, mock_repo)
 
         action._set_actual_reference_type_and_date()
 
@@ -463,7 +507,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "v4", "v4.0.0")
         mock_repo = MagicMock()
         mock_repo.get_git_ref.return_value = MagicMock()  # Simulate tag exists
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_actual_description_type()
 
@@ -476,10 +520,10 @@ class TestGithubAction:
         mock_repo = MagicMock()
         mock_repo.get_git_ref.return_value = MagicMock()  # Simulate branch exists
         mock_repo.get_git_ref.side_effect = [
-            GithubException(404, "Not Found", None),
+            github_exception(404, "Not Found", None),
             mock_repo.get_git_ref.return_value,
         ]
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_actual_description_type()
 
@@ -492,8 +536,8 @@ class TestGithubAction:
         """Verify that _set_actual_description_type correctly handles invalid description references."""
         action = GithubAction("actions/checkout", "v4", "invalid-desc")
         mock_repo = MagicMock()
-        mock_repo.get_git_ref.side_effect = GithubException(404, "Not Found", None)
-        action.repo = mock_repo
+        mock_repo.get_git_ref.side_effect = github_exception(404, "Not Found", None)
+        attach_repo(action, mock_repo)
 
         action._set_actual_description_type()
 
@@ -513,7 +557,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "v4")
         action.actual.reference_type = "tag"
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v4 = MagicMock()
         mock_tag_v6 = MagicMock()
         mock__get_version_tags.return_value = [mock_tag_v6, mock_tag_v4]
@@ -540,7 +584,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "main")
         action.actual.reference_type = "branch"
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v4 = MagicMock()
         mock_tag_v6 = MagicMock()
         mock__get_version_tags.return_value = [mock_tag_v6, mock_tag_v4]
@@ -567,7 +611,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "sha-for-v4", "v4.0.0")
         action.actual.reference_type = "sha"
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v4 = MagicMock()
         mock_tag_v6 = MagicMock()
         mock__get_version_tags.return_value = [mock_tag_v6, mock_tag_v4]
@@ -675,7 +719,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "sha-for-main", "main")
         action.actual.reference_type = reference_type
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v4 = MagicMock()
         mock_tag_v6 = MagicMock()
         mock__get_version_tags.return_value = [mock_tag_v6, mock_tag_v4]
@@ -701,7 +745,7 @@ class TestGithubAction:
             create_mock_tag("v6.0.0"),
         ]
         mock_repo.get_tags.return_value = tags
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         expected_names = ["v6.0.0", "v6.0.0-alpha1", "v5.0.0", "v4.0.2", "v4.0.1", "v4.0.0"]
 
         results = action._get_version_tags()
@@ -716,7 +760,7 @@ class TestGithubAction:
         """Verify that _set_recommended_for_sha works correctly when the description is a tag."""
         action = GithubAction("actions/checkout", "sha-for-main", "tag")
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         action.actual.description_type = "tag"
         mock_valid_semver_tags = [MagicMock(), MagicMock()]
 
@@ -732,7 +776,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "sha-for-main", "main")
         mock_repo = MagicMock()
         action.actual.description_type = "branch"
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_valid_semver_tags = [MagicMock(), MagicMock()]
 
         action._set_recommended_for_sha(mock_valid_semver_tags)
@@ -751,7 +795,7 @@ class TestGithubAction:
         """Verify that _set_recommended_for_sha works correctly when the description is bullshit or None."""
         action = GithubAction("actions/checkout", "sha-for-main", "main")
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         action.actual.description_type = "bullshit"
         mock_valid_semver_tags = [MagicMock(), MagicMock()]
         mock__actual_sha_matches_tag.return_value = True
@@ -778,7 +822,7 @@ class TestGithubAction:
         """Verify that _set_recommended_for_sha works correctly when the description is bullshit or None."""
         action = GithubAction("actions/checkout", "sha-for-main", "main")
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         action.actual.description_type = "bullshit"
         mock_valid_semver_tags = [MagicMock(), MagicMock()]
         mock__actual_sha_matches_tag.return_value = False
@@ -800,7 +844,7 @@ class TestGithubAction:
         mock_tag.commit.commit.committer.date = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
         mock_repo.get_tags.return_value = [mock_tag]
         mock_repo.compare.return_value = MagicMock(status="ahead")
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         action.actual.reference_type = "sha"
         action.actual.description_type = None
         action.min_age = 0
@@ -823,7 +867,7 @@ class TestGithubAction:
         mock_repo.get_tags.return_value = [mock_tag]
         mock_repo.compare.return_value = MagicMock(status="diverged")
         mock_repo.get_branches.return_value = []
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         action.actual.reference_type = "sha"
         action.actual.description_type = None
         action.min_age = 0
@@ -844,7 +888,7 @@ class TestGithubAction:
         mock_main.commit.sha = "sha-for-main"
         mock_repo.get_branch.return_value = mock_main
         mock_repo.compare.return_value = MagicMock(status="ahead")
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -869,7 +913,7 @@ class TestGithubAction:
         mock_repo.compare.side_effect = lambda _base, head: MagicMock(
             status="ahead" if head == "sha-for-feature" else "diverged"
         )
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -881,9 +925,9 @@ class TestGithubAction:
         action = GithubAction("owner/repo", "sha-on-feature", None)
         mock_repo = MagicMock()
         mock_repo.default_branch = "main"
-        mock_repo.get_branch.side_effect = GithubException(404, "Not Found", None)
+        mock_repo.get_branch.side_effect = github_exception(404, "Not Found", None)
         mock_repo.get_branches.return_value = []
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -918,8 +962,8 @@ class TestGithubAction:
         mock_tag_v6 = MagicMock()
         mock_tag_v6.commit.sha = "sha-for-v6"
         mock_repo.get_tags.return_value = [mock_tag_v4, mock_tag_v6]
-        mock_repo.get_commit.return_value = MagicMock(commit=MagicMock(sha="sha-for-v4"))
-        action.repo = mock_repo
+        mock_repo.get_commit.return_value = MagicMock(sha="sha-for-v4")
+        attach_repo(action, mock_repo)
 
         result = action._actual_sha_matches_tag()
 
@@ -933,11 +977,11 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", short_sha)
         action.actual.reference_type = "sha"
         mock_repo = MagicMock()
-        mock_repo.get_commit.return_value = MagicMock(commit=MagicMock(sha=full_sha))
+        mock_repo.get_commit.return_value = MagicMock(sha=full_sha)
         mock_tag = MagicMock()
         mock_tag.commit.sha = full_sha
         mock_repo.get_tags.return_value = [mock_tag]
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         assert action._actual_sha_matches_tag() is True
 
@@ -947,7 +991,7 @@ class TestGithubAction:
         action.actual.reference_type = "branch"
         mock_repo = MagicMock()
         mock_repo.get_tags.return_value = [MagicMock(commit=MagicMock(commit=MagicMock(sha="sha-for-main")))]
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         assert action._actual_sha_matches_tag() is False
         mock_repo.get_commit.assert_not_called()
@@ -960,7 +1004,7 @@ class TestGithubAction:
         mock_branch.commit.sha = "sha-for-main"
         mock_branch.commit.commit.committer.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
         mock_repo.get_branch.return_value = mock_branch
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_branch("main")
 
@@ -973,8 +1017,8 @@ class TestGithubAction:
         """Checks that _set_recommended_to_branch handles exceptions when fetching a branch."""
         action = GithubAction("actions/checkout", "sha-for-main-old", "main")
         mock_repo = MagicMock()
-        mock_repo.get_branch.side_effect = GithubException(404, "Not Found", None)
-        action.repo = mock_repo
+        mock_repo.get_branch.side_effect = github_exception(404, "Not Found", None)
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_branch("main")
 
@@ -1001,7 +1045,7 @@ class TestGithubAction:
             return comparison
 
         mock_repo.compare.side_effect = compare_side_effect
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -1019,7 +1063,7 @@ class TestGithubAction:
         mock_branch.commit.sha = "sha-for-main-new"
         mock_repo.get_branches.return_value = [mock_branch]
         mock_repo.compare.return_value = MagicMock(status="diverged")
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -1042,7 +1086,7 @@ class TestGithubAction:
         """Checks that _set_recommended_with_fallback sets the recommended reference and date based."""
         action = GithubAction("actions/checkout", "sha-for-main-old", "main")
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v6 = MagicMock()
         action.recommended.date = None
 
@@ -1062,7 +1106,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "sha-for-main-old", "main")
 
         mock_repo = MagicMock()
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
         mock_tag_v6 = MagicMock()
         mock_tag_v6.commit.commit.committer.date = dt.datetime(2026, 1, 3, tzinfo=dt.UTC)
         action.actual.date = dt.datetime(2025, 1, 3, tzinfo=dt.UTC)
@@ -1329,7 +1373,7 @@ class TestGithubAction:
         mock_tag_v6 = MagicMock()
         mock_tag_v6.name = "v6.0.0"
         mock_repo.get_tags.return_value = [mock_tag_v4, mock_tag_v6]
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._get_version_tags()
 
@@ -1340,7 +1384,7 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "v4")
         mock_repo = MagicMock()
         mock_repo.get_tags.return_value = []
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._get_version_tags()
 
@@ -1407,8 +1451,8 @@ class TestGithubAction:
         action = GithubAction("actions/checkout", "deadbeef")
         action.actual.reference_type = "sha"
         mock_repo = MagicMock()
-        mock_repo.get_commit.side_effect = GithubException(404, "Not Found", None)
-        action.repo = mock_repo
+        mock_repo.get_commit.side_effect = github_exception(404, "Not Found", None)
+        attach_repo(action, mock_repo)
 
         assert action._actual_sha_matches_tag() is False
         mock_repo.get_tags.assert_not_called()
@@ -1429,13 +1473,13 @@ class TestGithubAction:
 
         def compare_side_effect(_base: str, head: str) -> MagicMock:
             if head == "sha-broken":
-                raise GithubException(404, "Not Found", None)
+                raise github_exception(404, "Not Found", None)
             comparison = MagicMock()
             comparison.status = "identical"
             return comparison
 
         mock_repo.compare.side_effect = compare_side_effect
-        action.repo = mock_repo
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -1447,8 +1491,8 @@ class TestGithubAction:
         """A repository-level branch listing failure is logged without a recommendation."""
         action = GithubAction("actions/checkout", "sha-old")
         mock_repo = MagicMock()
-        mock_repo.get_branches.side_effect = GithubException(500, "Boom", None)
-        action.repo = mock_repo
+        mock_repo.get_branches.side_effect = github_exception(500, "Boom", None)
+        attach_repo(action, mock_repo)
 
         action._set_recommended_to_latest_related_branch()
 
@@ -1506,12 +1550,12 @@ def _make_repo(
         if resolved is None and sha in set(tags.values()) | set(branches.values()) | set(dates):
             resolved = sha
         if resolved is None:
-            raise GithubException(404, "Not Found")
+            raise github_exception(404, "Not Found")
         return make_commit(resolved)
 
     def get_branch(name: str) -> MagicMock:
         if name not in branches:
-            raise GithubException(404, "Not Found")
+            raise github_exception(404, "Not Found")
         branch = MagicMock()
         branch.name = name
         branch.commit = make_commit(branches[name])
@@ -1522,12 +1566,12 @@ def _make_repo(
     repo.get_commit.side_effect = get_commit
     repo.get_branch.side_effect = get_branch
     repo.get_branches.return_value = [get_branch(name) for name in branches]
-    repo.compare.side_effect = GithubException(404, "Not Found")
+    repo.compare.side_effect = github_exception(404, "Not Found")
     return repo
 
 
 def _recommend(action: GithubAction, repo: MagicMock, min_age: int = 0) -> GithubAction:
-    action.repo = repo
+    attach_repo(action, repo)
     action.min_age = min_age
     action._set_recommended_reference_and_date()
     return action

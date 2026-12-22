@@ -289,7 +289,7 @@ The CLI uses [Rich](https://github.com/Textualize/rich) for progress and summari
 - a table of per-line thresholds from `# gh-action-pulse: override[...]` hints;
 - a closing summary panel with update counts, warnings, and the exit code.
 
-Routine per-file and per-action chatter is logged at `DEBUG`. Use `--log-level DEBUG` (or `WARNING` / `ERROR`) when you need diagnostic detail; warnings and errors still use Rich-formatted logging without repeating the main user-facing summary.
+Routine per-file and per-action chatter is logged at `DEBUG`. Use `--log-level DEBUG` (or `WARNING` / `ERROR`) when you need diagnostic detail, including each GitHub API request and a table of request counts and timings per phase at the end of the run; warnings and errors still use Rich-formatted logging without repeating the main user-facing summary.
 
 ## CLI Options
 
@@ -298,6 +298,7 @@ Routine per-file and per-action chatter is logged at `DEBUG`. Use `--log-level D
 - `--min-age` (`GH_ACTION_PULSE_MIN_AGE`): require tags to be at least this many days old before recommending them.
 - `--max-age` (`GH_ACTION_PULSE_MAX_AGE`): fail when the chosen `--min-age`-eligible upstream tag is older than this many days. Use `0` to disable the check.
 - `--minimum-nodejs-version` (`GH_ACTION_PULSE_MINIMUM_NODEJS_VERSION`): fail when an action, or any of its composite/local dependencies, runs on a Node.js major version below this value (default `24`). Use `0` to disable the check.
+- `--jobs`, `-j` (`GH_ACTION_PULSE_JOBS`): number of actions looked up concurrently against the GitHub API (default `8`, between `1` and `32`). Use `1` to look them up one at a time.
 - `--version`: print the package version and exit.
 
 CLI flags override the matching environment variables when both are set.

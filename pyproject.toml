@@ -6,7 +6,7 @@ requires-python = ">=3.14"
 authors = [{ name = "Jean-Yves LENHOF", email = "jygithub@lenhof.eu.org" }]
 urls = { "repository" = "https://github.com/jylenhof/gh-action-pulse" }
 dependencies = [
-  "pygithub>=2.9.0,<3.0.0",
+  "githubkit>=0.13.0",
   "pyyaml>=6.0.2,<7.0.0",
   "rich>=14.0.0,<16.0.0",
   "semver>=3.0.4,<4.0.0",

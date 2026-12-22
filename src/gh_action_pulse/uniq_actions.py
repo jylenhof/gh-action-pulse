@@ -23,6 +23,8 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn
 
 from gh_action_pulse.actions import GithubAction, GithubActionNotFoundError, GithubActionReferenceNotFoundError
 from gh_action_pulse.helpers.console import console, phase_status
+from gh_action_pulse.helpers.constants import DEFAULT_JOBS
+from gh_action_pulse.helpers.parallel import iter_completed
 from gh_action_pulse.helpers.uses_line import USES_LINE_PATTERN, parse_trailing_comments
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from github import Github
+    from githubkit import GitHub
 
 
 class GithubActionReferencesNotFoundError(Exception):
@@ -107,8 +109,8 @@ class UniqGithubActions:
                 return i
         raise GithubActionNotFoundError
 
-    def get_fully_qualified(self, g: Github, min_age: int) -> set[GithubAction]:
-        """Update all actions in the collection with metadata from the GitHub API."""
+    def get_fully_qualified(self, g: GitHub, min_age: int, *, jobs: int = DEFAULT_JOBS) -> set[GithubAction]:
+        """Update all actions in the collection with metadata from the GitHub API, ``jobs`` at a time."""
         actions = list(self.get_actions())
         if not actions:
             return set()
@@ -126,14 +128,15 @@ class UniqGithubActions:
             transient=True,
         ) as progress:
             task_id = progress.add_task("Looking up upstream action metadata", total=len(actions))
-            for action in actions:
-                progress.update(task_id, description=f"Looking up upstream action metadata  {action.name}")
+            for action, future in iter_completed(lambda action: action.get_fully_qualified(g, min_age), actions, jobs):
                 try:
-                    qualified.add(action.get_fully_qualified(g, min_age))
+                    qualified.add(future.result())
                 except GithubActionReferenceNotFoundError as exc:
                     not_found.append(exc)
-                progress.advance(task_id)
+                progress.update(task_id, advance=1, description=f"Looking up upstream action metadata  {action.name}")
         if not_found:
+            # Lookups finish in any order: keep the report stable.
+            not_found.sort(key=lambda exc: (exc.name, exc.reference))
             raise GithubActionReferencesNotFoundError(not_found)
         phase_status(
             "Looking up upstream action metadata…",
