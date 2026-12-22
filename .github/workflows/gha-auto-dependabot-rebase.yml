@@ -94,23 +94,16 @@ jobs:
           echo "Selected PR #${selected} for rebase."
           echo "number=${selected}" >>"${GITHUB_OUTPUT}"
 
-      # Dependabot ignores commands posted by github-actions[bot], so the
-      # comment is posted with a GitHub App token instead of GITHUB_TOKEN.
-      - name: Generate GitHub token
-        if: ${{ steps.select.outputs.number != '' }}
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: generate-token
-        with:
-          client-id: ${{ secrets.CLIENT_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          # post the "@dependabot rebase" comment
-          permission-pull-requests: write
-
+      # Dependabot only obeys commands from real users with push access:
+      # comments from github-actions[bot] are ignored and comments from a
+      # GitHub App bot are refused ("only users with push access can use
+      # that command"). The comment is therefore posted with a fine-grained
+      # PAT of a collaborator (Pull requests: read/write on this repository).
       - name: Request Dependabot rebase
         if: ${{ steps.select.outputs.number != '' }}
         shell: bash --noprofile --norc -eo pipefail {0}
         env:
-          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          GH_TOKEN: ${{ secrets.DEPENDABOT_REBASE_PAT }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.select.outputs.number }}
         run: gh pr comment "${PR_NUMBER}" --repo "${REPOSITORY}" --body "@dependabot rebase"
