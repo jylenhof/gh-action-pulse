@@ -16,7 +16,7 @@ self-hosted-runner:
 config-variables: null
 # Secrets in array of strings defined in your repository or organization.
 # `null` means disabling secrets check. Empty array means no secret is allowed.
-config-secrets: [CLIENT_ID, APP_PRIVATE_KEY]
+config-secrets: [CLIENT_ID, APP_PRIVATE_KEY, DEPENDABOT_REBASE_PAT]
 # Configuration for file paths. The keys are glob patterns to match to file
 # paths relative to the repository root. The values are the configurations for
 # the file paths. Note that the path separator is always '/'.

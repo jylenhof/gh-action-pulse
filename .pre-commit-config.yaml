@@ -140,9 +140,9 @@ repos:
         entry: action-validator
         language: system
         files: '\.github/workflows/.*\.(yaml|yml)$'
-      - id: jactionlint
-        name: jactionlint
-        entry: jactionlint
+      - id: arbitre
+        name: arbitre
+        entry: arbitre
         language: system
         files: '\.github/workflows/.*\.(yaml|yml)$'
       #  pinact does not handle branch version
