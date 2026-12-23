@@ -58,7 +58,7 @@ jobs:
           persist-credentials: false
 
       - name: Generate GitHub token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@d10d5b32535d64ff57dd7346793ec670d153bdc8 # v3.5.0-beta
         id: generate-token
         with:
           client-id: ${{ secrets.CLIENT_ID }}

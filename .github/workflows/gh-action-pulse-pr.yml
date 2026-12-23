@@ -52,7 +52,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
 
       - name: Generate GitHub token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@d10d5b32535d64ff57dd7346793ec670d153bdc8 # v3.5.0-beta
         id: generate-token
         with:
           client-id: ${{ secrets.CLIENT_ID }}
@@ -104,7 +104,7 @@ jobs:
       - name: Create pull request
         # Kept on purpose: handles signed commits via the API, branch reuse and PR updates.
         # jactionlint ignore=superfluous-actions
-        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.3 # gh-action-pulse: override[max-age=250]
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4 # gh-action-pulse: override[max-age=250]
         with:
           token: ${{ steps.generate-token.outputs.token }}
           commit-message: "chore: update GitHub Actions references"
