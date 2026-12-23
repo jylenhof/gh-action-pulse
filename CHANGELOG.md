@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.0](https://github.com/jylenhof/gh-action-pulse/compare/v1.5.4...v1.6.0) (2026-12-23)
+
+
+### Features
+
+* migrate to githubkit and parallelize GitHub API lookups ([#517](https://github.com/jylenhof/gh-action-pulse/issues/517)) ([5476a0a](https://github.com/jylenhof/gh-action-pulse/commit/5476a0aa82e8c7bb0f0d41bc6e3e17d68d1ed5c3))
+
 ## [1.5.4](https://github.com/jylenhof/gh-action-pulse/compare/v1.5.3...v1.5.4) (2026-10-10)
 
 
