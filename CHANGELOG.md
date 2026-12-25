@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.6.1](https://github.com/jylenhof/gh-action-pulse/compare/v1.6.0...v1.6.1) (2026-12-25)
+
+
+### Miscellaneous Chores
+
+* release 1.6.1 ([8f672e6](https://github.com/jylenhof/gh-action-pulse/commit/8f672e67c7b0bcefe00fc7bf5ef984b0fd9e8363))
+
 ## [1.6.0](https://github.com/jylenhof/gh-action-pulse/compare/v1.5.4...v1.6.0) (2026-12-23)
 
 
