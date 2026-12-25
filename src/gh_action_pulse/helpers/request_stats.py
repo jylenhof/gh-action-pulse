@@ -33,7 +33,7 @@ from gh_action_pulse.helpers.console import console, format_duration
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    import httpx
+    import httpx2
 
 _START_KEY = "gh_action_pulse.request_start"
 _DEFAULT_PHASE = "other"
@@ -74,7 +74,7 @@ class EndpointStats:
 
 
 class RequestStats:
-    """Collect GitHub API request statistics through httpx event hooks."""
+    """Collect GitHub API request statistics through httpx2 event hooks."""
 
     def __init__(self) -> None:
         """Start with no recorded requests, in the default phase."""
@@ -94,14 +94,14 @@ class RequestStats:
             self._phase = previous
 
     def event_hooks(self) -> dict[str, list[Callable[..., None]]]:
-        """Return the httpx event hooks that feed this collector."""
+        """Return the httpx2 event hooks that feed this collector."""
         return {"request": [self._on_request], "response": [self._on_response]}
 
     @staticmethod
-    def _on_request(request: httpx.Request) -> None:
+    def _on_request(request: httpx2.Request) -> None:
         request.extensions[_START_KEY] = time.perf_counter()
 
-    def _on_response(self, response: httpx.Response) -> None:
+    def _on_response(self, response: httpx2.Response) -> None:
         started = response.request.extensions.get(_START_KEY)
         elapsed = time.perf_counter() - started if isinstance(started, float) else 0.0
         key = (self._phase, classify_endpoint(response.request.url.path))

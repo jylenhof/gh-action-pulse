@@ -17,7 +17,7 @@
 
 from unittest.mock import MagicMock, patch
 
-import httpx
+import httpx2
 import pytest
 
 from gh_action_pulse.helpers.request_stats import RequestStats, classify_endpoint
@@ -45,10 +45,10 @@ def test_classify_endpoint(path: str, label: str) -> None:
 
 
 def _exchange(stats: RequestStats, path: str, status: int, headers: dict[str, str] | None = None) -> None:
-    request = httpx.Request("GET", f"https://api.github.com{path}")
+    request = httpx2.Request("GET", f"https://api.github.com{path}")
     for hook in stats.event_hooks()["request"]:
         hook(request)
-    response = httpx.Response(status, request=request, headers=headers)
+    response = httpx2.Response(status, request=request, headers=headers)
     for hook in stats.event_hooks()["response"]:
         hook(response)
 

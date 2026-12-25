@@ -185,8 +185,8 @@ def configure_logging(log_level: LogLevel) -> None:
         ],
         force=True,
     )
-    # httpx logs every request at INFO: only show that traffic when debugging.
-    logging.getLogger("httpx").setLevel(logging.DEBUG if log_level == LogLevel.DEBUG else logging.WARNING)
+    # httpx2 logs every request at INFO: only show that traffic when debugging.
+    logging.getLogger("httpx2").setLevel(logging.DEBUG if log_level == LogLevel.DEBUG else logging.WARNING)
 
 
 def create_github_client(ctx: typer.Context, token: str) -> tuple[GitHub, RequestStats]:
