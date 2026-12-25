@@ -7,6 +7,10 @@ authors = [{ name = "Jean-Yves LENHOF", email = "jygithub@lenhof.eu.org" }]
 urls = { "repository" = "https://github.com/jylenhof/gh-action-pulse" }
 dependencies = [
   "githubkit>=0.13.0",
+  # githubkit uses httpx2 only when hishel[httpx2] is installed. Without it, githubkit falls back to
+  # httpx and emits a DeprecationWarning, so hishel's httpx2 extra and httpx2 itself are required here.
+  "hishel[async,httpx2]>=2.1.0,<3.0.0",
+  "httpx2>=2.0.0",
   "pyyaml>=6.0.2,<7.0.0",
   "rich>=14.0.0,<16.0.0",
   "semver>=3.0.4,<4.0.0",

@@ -19,15 +19,15 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
-import httpx
+import httpx2
 from githubkit.exception import RequestFailed
 from githubkit.response import Response
 
 
 def github_exception(status: int, *_args: object) -> RequestFailed:
     """Build a githubkit RequestFailed carrying the given HTTP status (extra args are ignored)."""
-    request = httpx.Request("GET", "https://api.github.com/test")
-    return RequestFailed(Response(httpx.Response(status, request=request), Any))
+    request = httpx2.Request("GET", "https://api.github.com/test")
+    return RequestFailed(Response(httpx2.Response(status, request=request), Any))
 
 
 def _parsed(value: Any) -> SimpleNamespace:  # noqa: ANN401

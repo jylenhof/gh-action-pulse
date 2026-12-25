@@ -919,19 +919,19 @@ class TestMainCommand:
         assert result.exit_code == 2
 
     @pytest.mark.parametrize(
-        ("level", "httpx_level"), [(LogLevel.DEBUG, logging.DEBUG), (LogLevel.INFO, logging.WARNING)]
+        ("level", "httpx2_level"), [(LogLevel.DEBUG, logging.DEBUG), (LogLevel.INFO, logging.WARNING)]
     )
-    def test_httpx_request_logs_only_in_debug(self, level: LogLevel, httpx_level: int) -> None:
-        """Per-request httpx logs are hidden unless the run is debugging."""
-        root, httpx_logger = logging.getLogger(), logging.getLogger("httpx")
-        saved_handlers, saved_root_level, saved_httpx_level = root.handlers[:], root.level, httpx_logger.level
+    def test_httpx2_request_logs_only_in_debug(self, level: LogLevel, httpx2_level: int) -> None:
+        """Per-request httpx2 logs are hidden unless the run is debugging."""
+        root, httpx2_logger = logging.getLogger(), logging.getLogger("httpx2")
+        saved_handlers, saved_root_level, saved_httpx2_level = root.handlers[:], root.level, httpx2_logger.level
         try:
             configure_logging(level)
-            assert httpx_logger.level == httpx_level
+            assert httpx2_logger.level == httpx2_level
         finally:
             root.handlers[:] = saved_handlers
             root.setLevel(saved_root_level)
-            httpx_logger.setLevel(saved_httpx_level)
+            httpx2_logger.setLevel(saved_httpx2_level)
 
     def test_help_lists_option_environment_variables(self) -> None:
         """Typer help text documents the env vars wired to each configurable option."""
