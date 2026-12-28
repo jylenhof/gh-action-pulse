@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.2](https://github.com/jylenhof/gh-action-pulse/compare/v1.6.1...v1.6.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **ci:** load release-please config so chore commits release a patch ([#530](https://github.com/jylenhof/gh-action-pulse/issues/530)) ([8fa57c4](https://github.com/jylenhof/gh-action-pulse/commit/8fa57c4b8b9f0181bbcbb8968c8168c5b65076af))
+
+
+### Miscellaneous Chores
+
+* **pylint:** use auto-detected job count ([26cfbde](https://github.com/jylenhof/gh-action-pulse/commit/26cfbde49e31c775659befa93ee1cd0d8f11c1a9))
+
 ## [1.6.1](https://github.com/jylenhof/gh-action-pulse/compare/v1.6.0...v1.6.1) (2026-12-25)
 
 
