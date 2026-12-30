@@ -78,7 +78,7 @@ jobs:
           version: ${{ inputs.mise_version || vars.MISE_VERSION }}
 
       - name: Upgrade local mise tools
-        uses: jylenhof/mise-update-tool@2c847ded31353d8e4e70a1b334078d2aa2bc16b9 # v1.0.4
+        uses: jylenhof/mise-update-tool@253ab2728923740d98ddfb5ccbf1b3cf65267509 # v1.0.5
         with:
           token: ${{ steps.generate-token.outputs.token }}
           tools: ${{ inputs.tools || '' }}
