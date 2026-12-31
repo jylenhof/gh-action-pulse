@@ -38,6 +38,7 @@ defaults:
 jobs:
   upgrade:
     name: Upgrade local mise tools
+    if: ${{ github.repository == 'jylenhof/gh-action-pulse' }}
     runs-on: ubuntu-24.04
     environment: github-app
     timeout-minutes: 10

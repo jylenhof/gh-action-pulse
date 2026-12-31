@@ -139,7 +139,7 @@ These run on workflow, reusable action, and related YAML files:
 
 | Tool | Scope | Purpose |
 | --- | --- | --- |
-| jactionlint | `.github/workflows/*` | Workflow syntax and expression validation |
+| arbitre | `.github/workflows/*` | Workflow syntax and expression validation |
 | ghalint | `.github/workflows/*`, `.github/actions/**/action.{yml,yaml}` | GitHub Actions workflow linting |
 | zizmor | workflows, reusable actions, [`.github/dependabot.yml`](.github/dependabot.yml), root `action.{yml,yaml}` | Security-oriented workflow analysis |
 

@@ -32,7 +32,7 @@ defaults:
     shell: bash --noprofile --norc -eo pipefail {0}
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prek-checks:

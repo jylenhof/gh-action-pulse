@@ -3,8 +3,9 @@ name: gh-action-pulse PR
 
 on:
   schedule:
-    # Wednesday 12:00 Europe/Paris. GitHub cron is UTC-only: 10:00 UTC during CEST, 11:00 UTC during CET.
-    - cron: '0 10 * * 3'
+    # Wednesday ~12:00 Europe/Paris. GitHub cron is UTC-only: 10:07 UTC during CEST, 11:07 UTC during CET.
+    # Minute 7 instead of 0: scheduled runs at the top of the hour are the most often delayed or skipped.
+    - cron: '7 10 * * 3'
   workflow_dispatch:
     inputs:
       mise_version:
@@ -25,6 +26,7 @@ permissions:
 jobs:
   gh-action-pulse-pr:
     name: gh-action-pulse PR
+    if: ${{ github.repository == 'jylenhof/gh-action-pulse' }}
     runs-on: ubuntu-24.04
     environment: github-app
     timeout-minutes: 15
@@ -103,7 +105,7 @@ jobs:
 
       - name: Create pull request
         # Kept on purpose: handles signed commits via the API, branch reuse and PR updates.
-        # jactionlint ignore=superfluous-actions
+        # arbitre ignore=superfluous-actions
         uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8.1.5 # gh-action-pulse: override[max-age=250]
         with:
           token: ${{ steps.generate-token.outputs.token }}

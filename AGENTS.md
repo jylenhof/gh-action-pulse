@@ -2,7 +2,7 @@
 
 ## Tooling
 
-All tools (prek, jactionlint, zizmor, ...) are managed by [mise](https://mise.jdx.dev/) in `.mise.toml`
+All tools (prek, arbitre, zizmor, ...) are managed by [mise](https://mise.jdx.dev/) in `.mise.toml`
 and are not on the plain shell `PATH`. Run them through mise:
 
 - `mise x -- prek run --all-files` to run the checks
