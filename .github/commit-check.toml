@@ -7,6 +7,7 @@ ignore_authors = ["dependabot[bot]", "renovate[bot]", "copilot[bot]"]
 # https://conventional-branch.github.io/
 conventional_branch = true
 allow_branch_names = [
+  "^mise/upgrade$",
   "^mise/upgrade-.*$",
   "^release-please--branches--.*$",
   "^dependabot/.*$",
