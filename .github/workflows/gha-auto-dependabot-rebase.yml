@@ -21,6 +21,7 @@ concurrency:
 jobs:
   auto-rebase:
     name: rebase oldest outdated dependabot PR
+    if: ${{ github.repository == 'jylenhof/gh-action-pulse' }}
     permissions:
       contents: read # compare PR heads with their base branch
       pull-requests: read # list open Dependabot PRs
