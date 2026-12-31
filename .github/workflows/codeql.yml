@@ -13,6 +13,7 @@
 name: "CodeQL Advanced"
 
 on:
+  # minutelint:ignore ML006 keep a CodeQL result on every push to main, so the default-branch alerts stay current
   push:
     branches: ["main"]
   pull_request:

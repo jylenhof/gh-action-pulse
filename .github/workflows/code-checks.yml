@@ -1,6 +1,7 @@
 ---
 name: Code Checks
 on:
+  # minutelint:ignore ML006 prek checks also lint docs (markdown, editorconfig), so every push must run them
   push:
     branches:
       - main

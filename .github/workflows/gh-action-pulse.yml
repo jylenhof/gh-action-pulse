@@ -2,6 +2,7 @@
 name: gh-action-pulse
 
 on:
+  # minutelint:ignore ML006 the pulse check must run on every push to main, docs-only pushes included
   push:
     branches:
       - main

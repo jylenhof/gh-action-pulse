@@ -2,6 +2,7 @@
 name: Commit Check
 
 on:
+  # minutelint:ignore ML006 commit messages of docs-only commits must be checked too
   push:
     branches:
       - main
@@ -43,7 +44,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # Required for merge-base checks
+          fetch-depth: 0 # minutelint:ignore ML009 commit-check validates every commit of the PR range, which needs history back to the merge base
           persist-credentials: false
 
       - uses: commit-check/commit-check-action@8146fbed48ff5bc6ee925cfd1983469913e69018 # v2.28.1

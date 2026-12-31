@@ -1,6 +1,7 @@
 ---
 name: Release-Please
 on:
+  # minutelint:ignore ML006 release-please must see every commit on main, docs commits can appear in the changelog
   push:
     branches:
       - main

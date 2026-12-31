@@ -1,10 +1,11 @@
 ---
 name: Dependabot auto-merge
 
-on: pull_request
+on: pull_request # minutelint:ignore ML006 the gate must evaluate every Dependabot PR, a path filter could skip it
 
 permissions: {}
 
+# minutelint:ignore ML002 runs are serialized on purpose: a run is never cancelled midway through its approval and auto-merge steps
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
