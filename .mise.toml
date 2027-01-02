@@ -22,7 +22,8 @@ zizmor = "1.33.1"
 [upgrade_prs]
 branch_prefix = "chore/mise-upgrade/"
 commit_message = "chore(deps): {{ summary }}"
-minimum_release_age = "7 days"
+# no minimum_release_age in common as it is not working well with uv in version 2027.1.1 version of mise
+# minimum_release_age = "7 days"
 
 [upgrade_prs.groups.root_tools]
 dir = "."
@@ -36,6 +37,7 @@ include_task_tools = true
 pin = true
 tools = ["*"]
 exclude_tools = ["python"]
+minimum_release_age = "7 days"
 
 [upgrade_prs.groups.python]
 tools = ["python"]
@@ -47,6 +49,7 @@ breaking = "separate"
 bump = true
 commit_message = "chore(deps): update python"
 pin = true
+minimum_release_age = "7 days"
 
 [upgrade_prs.groups.actions]
 github-actions = ["*"]
@@ -58,6 +61,7 @@ breaking = "separate"
 bump = true
 commit_message = "chore(deps): update GitHub Actions"
 pin = true
+minimum_release_age = "7 days"
 
 [upgrade_prs.groups.uv]
 uv = ["*"]
