@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.6.3](https://github.com/jylenhof/gh-action-pulse/compare/v1.6.2...v1.6.3) (2027-01-02)
+
+
+### Miscellaneous Chores
+
+* add cooldown option to uv config ([a59d7ca](https://github.com/jylenhof/gh-action-pulse/commit/a59d7cade3a7a67e8565eb55305e62b09ce22f5a))
+* add mise branching to commit-checks ([72ff74c](https://github.com/jylenhof/gh-action-pulse/commit/72ff74cb3f159711e9f0894da3afdc8b01d43106))
+* add more mise branching to commit-checks ([3c2f171](https://github.com/jylenhof/gh-action-pulse/commit/3c2f171a5e5dedc4bfc125b4e86b8e64b74b9114))
+* **deps:** bump https://github.com/commit-check/commit-check from v2.28.0 to 2.29.0 ([#533](https://github.com/jylenhof/gh-action-pulse/issues/533)) ([7b91e68](https://github.com/jylenhof/gh-action-pulse/commit/7b91e68cc590c8927cce17223584a4a520cb5cdd))
+* **deps:** bump jdx/mise-action from 5.6.2 to 5.7.0 in the deps-external group ([#536](https://github.com/jylenhof/gh-action-pulse/issues/536)) ([57c049b](https://github.com/jylenhof/gh-action-pulse/commit/57c049b8e0e548be19170d2be6adeb76990d6f44))
+* **deps:** bump the deps-external group with 2 updates ([#532](https://github.com/jylenhof/gh-action-pulse/issues/532)) ([df64e25](https://github.com/jylenhof/gh-action-pulse/commit/df64e253aca635566ab32511e9de8a642b7fd004))
+* **deps:** update GitHub Actions ([#547](https://github.com/jylenhof/gh-action-pulse/issues/547)) ([10c1edd](https://github.com/jylenhof/gh-action-pulse/commit/10c1edd9456450d376bf616b46ec4259c999d3ee))
+* **deps:** update mise tools ([#542](https://github.com/jylenhof/gh-action-pulse/issues/542)) ([50ad596](https://github.com/jylenhof/gh-action-pulse/commit/50ad596466410a28948b59e7daac35502b67dfe8))
+* **deps:** update mise tools ([#546](https://github.com/jylenhof/gh-action-pulse/issues/546)) ([65229b1](https://github.com/jylenhof/gh-action-pulse/commit/65229b1672cbb0ef15c2dc9401b65194d3c8ae83))
+* make mise configuration work with uv ([#545](https://github.com/jylenhof/gh-action-pulse/issues/545)) ([c7beb2d](https://github.com/jylenhof/gh-action-pulse/commit/c7beb2d5b55502198fa449ce82233029332b25d4))
+* update GitHub Actions references ([#534](https://github.com/jylenhof/gh-action-pulse/issues/534)) ([e91df1a](https://github.com/jylenhof/gh-action-pulse/commit/e91df1a0c7abfe0af7a7b4dca1314e54a9ebcfbb))
+* update mise configuration and add mise-upgrade workflow ([#541](https://github.com/jylenhof/gh-action-pulse/issues/541)) ([986def0](https://github.com/jylenhof/gh-action-pulse/commit/986def04ab0ce82d3cc032428b546324ecead3a1))
+
+
+### Continuous Integration
+
+* harden workflow alerts and rename jactionlint to arbitre ([#537](https://github.com/jylenhof/gh-action-pulse/issues/537)) ([1dce68f](https://github.com/jylenhof/gh-action-pulse/commit/1dce68ff3f65a66f02da9a04f0245bafdb1db73a))
+
 ## [1.6.2](https://github.com/jylenhof/gh-action-pulse/compare/v1.6.1...v1.6.2) (2026-12-28)
 
 
