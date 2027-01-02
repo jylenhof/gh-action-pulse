@@ -70,7 +70,7 @@ jobs:
           esac
 
       # Checks out the repository, installs mise and runs `mise upgrade --pr`.
-      - uses: jdx/mise-action/upgrade@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+      - uses: jdx/mise-action/upgrade@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           branch_prefix: 'chore/mise-upgrade/'
           app_client_id: ${{ secrets.CLIENT_ID }}
