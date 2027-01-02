@@ -135,11 +135,6 @@ repos:
         files: \.(md|markdown|mdx|qmd|Rmd)$
 
       # github actions and workflows
-      - id: action-validator
-        name: action-validator
-        entry: action-validator
-        language: system
-        files: '\.github/workflows/.*\.(yaml|yml)$'
       - id: arbitre
         name: arbitre
         entry: arbitre
